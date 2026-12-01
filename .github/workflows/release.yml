@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Validate release version
         shell: bash
@@ -82,7 +84,7 @@ jobs:
             archive_ext: tar.gz
             binary_name: tgbacky
           - name: macos-aarch64
-            os: macos-14
+            os: macos-15
             archive_ext: tar.gz
             binary_name: tgbacky
           - name: windows-x86_64
@@ -93,6 +95,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
