@@ -4,8 +4,11 @@ Plain release notes for `tgbacky`.
 
 ## Unreleased
 
+## 0.2.1
+
 Fixes:
 
+- skip Telegram photo and document attachments with missing payloads and keep exporting
 - stopping an export while it scans new messages no longer skips the unscanned ones forever
 - a saved `export plan --save-queue` no longer resets the checkpoint on every later run
 - a file that fails in the final retry sweep counts as one failure, not two

@@ -33,39 +33,50 @@ pub(super) fn chat_summary_from_peer(peer: &Peer, handle: PeerRef) -> ChatSummar
 }
 
 pub(super) fn map_message(message: Message) -> ScannedMessage<RealMediaHandle> {
-    let mut media = Vec::new();
-    if let Some(message_media) = message.media() {
-        match message_media {
-            Media::Photo(photo) => {
-                media.push(MediaDescriptor {
-                    kind: classify_photo(&photo),
-                    telegram_media_key: stable_media_key_for_photo(&photo),
-                    mime_type: Some("image/jpeg".to_string()),
-                    file_size_bytes: photo.size().map(|size| size as i64),
-                    original_name: None,
-                    handle: RealMediaHandle::Photo(photo),
-                });
-            }
-            Media::Document(document) => {
-                if let Some(kind) = classify_document(&document) {
-                    media.push(MediaDescriptor {
-                        kind,
-                        telegram_media_key: stable_media_key_for_document(&document),
-                        mime_type: document.mime_type().map(ToString::to_string),
-                        file_size_bytes: document.size().map(|size| size as i64),
-                        original_name: document.name().map(ToString::to_string),
-                        handle: RealMediaHandle::Document(document),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
+    let message_id = message.id();
     ScannedMessage {
-        message_id: message.id(),
+        message_id,
         date: message.date(),
-        media,
+        media: message
+            .media()
+            .and_then(|media| map_media(message_id, media))
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn map_media(message_id: i32, media: Media) -> Option<MediaDescriptor<RealMediaHandle>> {
+    match media {
+        Media::Photo(photo) => {
+            if photo.raw.photo.is_none() {
+                debug!(message_id, "skipping Telegram photo with no payload");
+                return None;
+            }
+            Some(MediaDescriptor {
+                kind: classify_photo(&photo),
+                telegram_media_key: stable_media_key_for_photo(&photo),
+                mime_type: Some("image/jpeg".to_string()),
+                file_size_bytes: photo.size().map(|size| size as i64),
+                original_name: None,
+                handle: RealMediaHandle::Photo(photo),
+            })
+        }
+        Media::Document(document) => {
+            if document.raw.document.is_none() {
+                debug!(message_id, "skipping Telegram document with no payload");
+                return None;
+            }
+            let kind = classify_document(&document)?;
+            Some(MediaDescriptor {
+                kind,
+                telegram_media_key: stable_media_key_for_document(&document),
+                mime_type: document.mime_type().map(ToString::to_string),
+                file_size_bytes: document.size().map(|size| size as i64),
+                original_name: document.name().map(ToString::to_string),
+                handle: RealMediaHandle::Document(document),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -269,6 +280,60 @@ pub(super) async fn fetch_messages_by_ids_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grammers_client::tl::types;
+
+    #[test]
+    fn maps_valid_photo_after_missing_payloads() {
+        let attachments = [
+            types::MessageMediaPhoto {
+                spoiler: false,
+                photo: None,
+                ttl_seconds: Some(5),
+            }
+            .into(),
+            types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: false,
+                round: false,
+                voice: false,
+                document: None,
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }
+            .into(),
+            types::MessageMediaPhoto {
+                spoiler: false,
+                photo: Some(
+                    types::Photo {
+                        has_stickers: false,
+                        id: 42,
+                        access_hash: 0,
+                        file_reference: vec![],
+                        date: 0,
+                        sizes: vec![],
+                        video_sizes: None,
+                        dc_id: 1,
+                    }
+                    .into(),
+                ),
+                ttl_seconds: None,
+            }
+            .into(),
+        ];
+        let media_keys: Vec<_> = attachments
+            .into_iter()
+            .zip(1..)
+            .filter_map(|(attachment, message_id)| {
+                Media::from_raw(attachment).and_then(|media| map_media(message_id, media))
+            })
+            .map(|media| media.telegram_media_key)
+            .collect();
+
+        assert_eq!(media_keys, ["photo:42"]);
+    }
 
     #[test]
     fn parses_channel_bot_api_dialog_id() {
