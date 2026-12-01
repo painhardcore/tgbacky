@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use governor::{Quota, RateLimiter};
-use rand::Rng;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 
@@ -72,7 +71,7 @@ impl Pacer {
         }
 
         if self.jitter_ms > 0 {
-            let delay = rand::thread_rng().gen_range(0..=self.jitter_ms);
+            let delay = rand::random_range(0..=self.jitter_ms);
             sleep(Duration::from_millis(delay)).await;
         }
 

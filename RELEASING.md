@@ -32,6 +32,7 @@ Update:
 
 - `Cargo.toml`
 - `CHANGELOG.md`
+- Archive filenames and installation examples in `README.md`
 
 Tag:
 

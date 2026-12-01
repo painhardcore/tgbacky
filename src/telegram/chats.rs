@@ -5,38 +5,44 @@ use crate::media::{
 use crate::pacing::PaceBucket;
 use crate::telegram::{RealMediaHandle, RealTelegramGateway, TelegramGateway};
 use crate::types::{ChatKind, ChatSummary, MediaDescriptor, ScannedMessage};
+use chrono::DateTime;
 use grammers_client::InvocationError;
 use grammers_client::media::Media;
 use grammers_client::message::Message;
 use grammers_client::peer::Peer;
+use grammers_session::Session;
 use grammers_session::types::{PeerId, PeerRef};
 use tracing::debug;
 
 // Matches grammers' `MAX_LIMIT` for `GetDialogs`.
 const DIALOG_PAGE_SIZE: usize = 100;
 
-pub(super) fn chat_summary_from_peer(peer: &Peer, handle: PeerRef) -> ChatSummary<PeerRef> {
+fn chat_summary_from_peer(peer: &Peer, handle: PeerRef) -> Result<ChatSummary<PeerRef>> {
     let kind = match peer {
         Peer::User(_) => ChatKind::User,
         Peer::Group(group) if group.is_megagroup() => ChatKind::Supergroup,
         Peer::Group(_) => ChatKind::Group,
         Peer::Channel(_) => ChatKind::Channel,
+        Peer::Community(_) => ChatKind::Supergroup,
     };
 
-    ChatSummary {
-        id: peer.id().bot_api_dialog_id(),
+    Ok(ChatSummary {
+        id: peer.id().bot_api_dialog_id().ok_or_else(|| {
+            AppError::ChatResolution("resolved peer has no dialog id".to_string())
+        })?,
         title: peer.name().unwrap_or_default().to_string(),
         username: peer.username().map(ToString::to_string),
         kind,
         handle,
-    }
+    })
 }
 
 pub(super) fn map_message(message: Message) -> ScannedMessage<RealMediaHandle> {
     let message_id = message.id();
     ScannedMessage {
         message_id,
-        date: message.date(),
+        date: DateTime::from_timestamp_secs(message.date().as_second())
+            .expect("Telegram message timestamps fit in Chrono"),
         media: message
             .media()
             .and_then(|media| map_media(message_id, media))
@@ -102,7 +108,7 @@ pub(super) async fn list_chats_impl(
         match dialogs.next().await {
             Ok(Some(dialog)) => {
                 attempt = 0;
-                chats.push(chat_summary_from_peer(dialog.peer(), dialog.peer_ref()));
+                chats.push(chat_summary_from_peer(dialog.peer(), dialog.peer_ref())?);
             }
             Ok(None) => break,
             Err(InvocationError::Rpc(error)) if error.code == 420 => {
@@ -149,12 +155,17 @@ pub(super) async fn resolve_chat_impl(
         let handle = peer
             .to_ref()
             .await
+            .map_err(|error| AppError::Session(error.to_string()))?
             .ok_or_else(|| AppError::ChatResolution("resolved peer is not usable".to_string()))?;
-        return Ok(chat_summary_from_peer(&peer, handle));
+        return chat_summary_from_peer(&peer, handle);
     }
 
     if let Some(peer_id) = parse_bot_api_dialog_id(query)
-        && let Some(handle) = gateway.session.peer_ref(peer_id).await
+        && let Some(handle) = gateway
+            .session
+            .peer_ref(peer_id)
+            .await
+            .map_err(|error| AppError::Session(error.to_string()))?
     {
         match gateway
             .invoke_with_policy(PaceBucket::Request, "resolve numeric chat", || {
@@ -162,7 +173,7 @@ pub(super) async fn resolve_chat_impl(
             })
             .await
         {
-            Ok(peer) => return Ok(chat_summary_from_peer(&peer, handle)),
+            Ok(peer) => return chat_summary_from_peer(&peer, handle),
             Err(error) => {
                 debug!(
                     chat = query,
@@ -197,18 +208,7 @@ pub(super) async fn resolve_chat_impl(
 }
 
 fn parse_bot_api_dialog_id(query: &str) -> Option<PeerId> {
-    let dialog_id = query.trim().parse::<i64>().ok()?;
-    if dialog_id > 0 {
-        return PeerId::user(dialog_id);
-    }
-    if dialog_id < -1_000_000_000_000 {
-        let bare_id = dialog_id.checked_neg()?.checked_sub(1_000_000_000_000)?;
-        return PeerId::channel(bare_id);
-    }
-    if dialog_id < 0 {
-        return PeerId::chat(dialog_id.checked_neg()?);
-    }
-    None
+    PeerId::from_bot_api_dialog_id(query.trim().parse().ok()?)
 }
 
 pub(super) async fn fetch_history_batch_impl(
@@ -223,7 +223,7 @@ pub(super) async fn fetch_history_batch_impl(
         iterator = iterator.offset_id(offset_id);
     }
     if let Some(max_date) = max_date {
-        iterator = iterator.max_date(max_date);
+        iterator = iterator.offset_date(max_date);
     }
 
     let mut messages = Vec::new();
@@ -287,8 +287,10 @@ mod tests {
         let attachments = [
             types::MessageMediaPhoto {
                 spoiler: false,
+                live_photo: false,
                 photo: None,
                 ttl_seconds: Some(5),
+                video: None,
             }
             .into(),
             types::MessageMediaDocument {
@@ -306,6 +308,7 @@ mod tests {
             .into(),
             types::MessageMediaPhoto {
                 spoiler: false,
+                live_photo: false,
                 photo: Some(
                     types::Photo {
                         has_stickers: false,
@@ -320,6 +323,7 @@ mod tests {
                     .into(),
                 ),
                 ttl_seconds: None,
+                video: None,
             }
             .into(),
         ];
@@ -339,14 +343,14 @@ mod tests {
     fn parses_channel_bot_api_dialog_id() {
         let peer_id = parse_bot_api_dialog_id("-1001406612170").expect("channel id");
 
-        assert_eq!(peer_id.bot_api_dialog_id(), -1001406612170);
+        assert_eq!(peer_id.bot_api_dialog_id(), Some(-1001406612170));
     }
 
     #[test]
     fn parses_small_group_bot_api_dialog_id() {
         let peer_id = parse_bot_api_dialog_id("-12345").expect("small group id");
 
-        assert_eq!(peer_id.bot_api_dialog_id(), -12345);
+        assert_eq!(peer_id.bot_api_dialog_id(), Some(-12345));
     }
 
     #[test]

@@ -121,10 +121,10 @@ pub async fn move_atomic(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
-fn compute_sha256_sync(path: &Path) -> Result<String> {
+pub(crate) fn compute_sha256_sync(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 8192];
+    let mut buffer = [0_u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {

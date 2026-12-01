@@ -298,7 +298,7 @@ impl Database {
         telegram_media_key: &str,
     ) -> Result<Option<StoredMediaRecord>> {
         self.conn
-            .query_row(
+            .prepare_cached(
                 r#"
                 SELECT
                     chat_id,
@@ -314,6 +314,8 @@ impl Database {
                 FROM media_items
                 WHERE chat_id = ?1 AND message_id = ?2 AND telegram_media_key = ?3
                 "#,
+            )?
+            .query_row(
                 params![chat_id, message_id, telegram_media_key],
                 stored_media_from_row,
             )
@@ -323,7 +325,7 @@ impl Database {
 
     pub fn find_media_by_path(&self, path: &Path) -> Result<Option<StoredMediaRecord>> {
         self.conn
-            .query_row(
+            .prepare_cached(
                 r#"
                 SELECT
                     chat_id,
@@ -339,7 +341,9 @@ impl Database {
                 FROM media_items
                 WHERE local_path = ?1
                 "#,
-                params![path.to_string_lossy().to_string()],
+            )?
+            .query_row(
+                params![path.to_string_lossy().as_ref()],
                 stored_media_from_row,
             )
             .optional()
@@ -876,7 +880,7 @@ impl Database {
 }
 
 fn save_checkpoint_tx(tx: &Transaction<'_>, checkpoint: &CheckpointState) -> Result<()> {
-    tx.execute(
+    tx.prepare_cached(
         r#"
         INSERT INTO checkpoints (
             chat_id,
@@ -892,24 +896,24 @@ fn save_checkpoint_tx(tx: &Transaction<'_>, checkpoint: &CheckpointState) -> Res
             backfill_complete = excluded.backfill_complete,
             updated_at = excluded.updated_at
         "#,
-        params![
-            checkpoint.chat_id,
-            checkpoint.high_watermark_message_id,
-            checkpoint.backfill_cursor_message_id,
-            if checkpoint.backfill_complete {
-                1_i64
-            } else {
-                0_i64
-            },
-            now_rfc3339(),
-        ],
-    )?;
+    )?
+    .execute(params![
+        checkpoint.chat_id,
+        checkpoint.high_watermark_message_id,
+        checkpoint.backfill_cursor_message_id,
+        if checkpoint.backfill_complete {
+            1_i64
+        } else {
+            0_i64
+        },
+        now_rfc3339(),
+    ])?;
     Ok(())
 }
 
 fn upsert_media_tx(tx: &Transaction<'_>, record: &PersistedMediaItem) -> Result<()> {
     let now = now_rfc3339();
-    tx.execute(
+    tx.prepare_cached(
         r#"
         INSERT INTO media_items (
             chat_id,
@@ -938,21 +942,21 @@ fn upsert_media_tx(tx: &Transaction<'_>, record: &PersistedMediaItem) -> Result<
             error_message = excluded.error_message,
             updated_at = excluded.updated_at
         "#,
-        params![
-            record.chat_id,
-            record.message_id,
-            record.message_date.to_rfc3339(),
-            record.kind.as_str(),
-            record.telegram_media_key,
-            record.mime_type,
-            record.file_size_bytes,
-            record.sha256,
-            record.local_path.to_string_lossy().to_string(),
-            record.status.as_str(),
-            record.error_message,
-            now,
-        ],
-    )?;
+    )?
+    .execute(params![
+        record.chat_id,
+        record.message_id,
+        record.message_date.to_rfc3339(),
+        record.kind.as_str(),
+        record.telegram_media_key,
+        record.mime_type,
+        record.file_size_bytes,
+        record.sha256,
+        record.local_path.to_string_lossy().as_ref(),
+        record.status.as_str(),
+        record.error_message,
+        now,
+    ])?;
     Ok(())
 }
 
