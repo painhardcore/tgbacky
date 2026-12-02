@@ -20,10 +20,10 @@ Grab a binary from
 don't need Rust.
 
 ```text
-Linux:               tgbacky-v0.2.1-linux-x86_64.tar.gz
-macOS Apple Silicon: tgbacky-v0.2.1-macos-aarch64.tar.gz
-macOS Intel:         tgbacky-v0.2.1-macos-x86_64.tar.gz
-Windows:             tgbacky-v0.2.1-windows-x86_64.zip
+Linux:               tgbacky-v0.2.2-linux-x86_64.tar.gz
+macOS Apple Silicon: tgbacky-v0.2.2-macos-aarch64.tar.gz
+macOS Intel:         tgbacky-v0.2.2-macos-x86_64.tar.gz
+Windows:             tgbacky-v0.2.2-windows-x86_64.zip
 ```
 
 Each release has a `SHA256SUMS.txt`. Check your download against it before
@@ -32,8 +32,8 @@ running the binary.
 Linux:
 
 ```bash
-tar -xzf tgbacky-v0.2.1-linux-x86_64.tar.gz
-cd tgbacky-v0.2.1-linux-x86_64
+tar -xzf tgbacky-v0.2.2-linux-x86_64.tar.gz
+cd tgbacky-v0.2.2-linux-x86_64
 sudo mv tgbacky /usr/local/bin/tgbacky
 tgbacky --version
 ```
@@ -41,8 +41,8 @@ tgbacky --version
 macOS on Apple Silicon. On Intel, swap `macos-aarch64` for `macos-x86_64`.
 
 ```bash
-tar -xzf tgbacky-v0.2.1-macos-aarch64.tar.gz
-cd tgbacky-v0.2.1-macos-aarch64
+tar -xzf tgbacky-v0.2.2-macos-aarch64.tar.gz
+cd tgbacky-v0.2.2-macos-aarch64
 xattr -d com.apple.quarantine ./tgbacky
 sudo mv tgbacky /usr/local/bin/tgbacky
 tgbacky --version
@@ -55,8 +55,8 @@ Security**.
 Windows PowerShell:
 
 ```powershell
-Expand-Archive .\tgbacky-v0.2.1-windows-x86_64.zip
-cd .\tgbacky-v0.2.1-windows-x86_64\tgbacky-v0.2.1-windows-x86_64
+Expand-Archive .\tgbacky-v0.2.2-windows-x86_64.zip
+cd .\tgbacky-v0.2.2-windows-x86_64\tgbacky-v0.2.2-windows-x86_64
 .\tgbacky.exe --version
 ```
 

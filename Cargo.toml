@@ -1,6 +1,6 @@
 [package]
 name = "tgbacky"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.100.1"
 description = "Local-first Telegram media backup CLI with durable resume state and conservative pacing"
