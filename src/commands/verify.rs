@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use futures_util::{StreamExt, stream};
 use serde::Serialize;
 
 use crate::config::AppConfig;
 use crate::error::{AppError, Result};
-use crate::fsutil::compute_sha256_async;
+use crate::fsutil::compute_sha256_sync;
 use crate::storage::{Database, StoredMediaRecord};
 use crate::telegram::{RealTelegramGateway, TelegramGateway};
 use crate::types::MediaStatus;
@@ -58,6 +59,20 @@ pub struct VerifyProblem {
 }
 
 impl VerifyReport {
+    fn append_batch(&mut self, batch: Self) {
+        self.total_tracked += batch.total_tracked;
+        self.outside_output_root += batch.outside_output_root;
+        self.ok += batch.ok;
+        self.missing += batch.missing;
+        self.size_mismatch += batch.size_mismatch;
+        self.hash_mismatch += batch.hash_mismatch;
+        self.failed_status += batch.failed_status;
+        self.pending_status += batch.pending_status;
+        self.unreadable += batch.unreadable;
+        self.checked_bytes = self.checked_bytes.saturating_add(batch.checked_bytes);
+        self.problems.extend(batch.problems);
+    }
+
     fn problem_count(&self) -> usize {
         self.missing
             + self.size_mismatch
@@ -139,7 +154,7 @@ pub async fn run(config: &AppConfig, command: VerifyCommand) -> Result<()> {
         .map(crate::fsutil::normalize_path)
         .transpose()?;
 
-    let mut report = verify_records(records, output_root.as_deref(), command.deep).await?;
+    let mut report = verify_records(records, output_root, command.deep).await?;
     report.chat_id = chat.chat_id;
     report.chat_title = Some(chat.title);
     report.duration_ms = started.elapsed().as_millis();
@@ -207,6 +222,66 @@ struct VerifyChat {
 
 async fn verify_records(
     records: Vec<StoredMediaRecord>,
+    output_root: Option<PathBuf>,
+    deep: bool,
+) -> Result<VerifyReport> {
+    let workers = if deep {
+        std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(4))
+    } else {
+        1
+    };
+    if workers == 1
+        || records
+            .iter()
+            .filter(|record| record.sha256.is_some())
+            .take(2)
+            .count()
+            < 2
+    {
+        return verify_batch(records, output_root, deep).await;
+    }
+
+    let batch_size = records.len().div_ceil(workers).min(64);
+    let mut records = records.into_iter();
+    let batches = std::iter::from_fn(move || {
+        let mut batch = Vec::new();
+        let mut bytes = 0_u64;
+        for record in records.by_ref().take(batch_size) {
+            bytes = bytes.saturating_add(record.file_size_bytes.unwrap_or(0).max(0) as u64);
+            batch.push(record);
+            if bytes >= 8 * 1024 * 1024 {
+                break;
+            }
+        }
+        (!batch.is_empty()).then_some(batch)
+    });
+
+    // Merge in input order so the first error and the report order stay stable.
+    let mut batches = stream::iter(batches)
+        .map(|batch| verify_batch(batch, output_root.clone(), deep))
+        .buffered(workers);
+    let mut report = VerifyReport {
+        deep,
+        ..VerifyReport::default()
+    };
+    while let Some(batch) = batches.next().await {
+        report.append_batch(batch?);
+    }
+    Ok(report)
+}
+
+async fn verify_batch(
+    records: Vec<StoredMediaRecord>,
+    output_root: Option<PathBuf>,
+    deep: bool,
+) -> Result<VerifyReport> {
+    tokio::task::spawn_blocking(move || verify_records_sync(records, output_root.as_deref(), deep))
+        .await
+        .map_err(|error| AppError::Runtime(format!("verification task failed: {error}")))?
+}
+
+fn verify_records_sync(
+    records: Vec<StoredMediaRecord>,
     output_root: Option<&Path>,
     deep: bool,
 ) -> Result<VerifyReport> {
@@ -261,7 +336,7 @@ async fn verify_records(
             }
         }
 
-        let metadata = match tokio::fs::metadata(&record.local_path).await {
+        let metadata = match std::fs::metadata(&record.local_path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 report.missing += 1;
@@ -321,7 +396,7 @@ async fn verify_records(
             .is_some_and(|expected_size| expected_size >= 0 && actual_size != expected_size as u64);
 
         if deep && let Some(expected_hash) = record.sha256.as_deref() {
-            let actual_hash = compute_sha256_async(&record.local_path).await?;
+            let actual_hash = compute_sha256_sync(&record.local_path)?;
             if size_mismatched && actual_hash == expected_hash {
                 report.ok += 1;
                 continue;
@@ -431,13 +506,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deep_verify_preserves_report_order_across_batches() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let mut records = Vec::new();
+        for id in (1..=12).rev() {
+            let path = tempdir.path().join(format!("{id}.jpg"));
+            let status = if id % 3 == 0 {
+                MediaStatus::Failed
+            } else {
+                tokio::fs::write(&path, b"photo").await.expect("write");
+                MediaStatus::Downloaded
+            };
+            let mut item = record(path, Some(5), status);
+            item.message_id = id;
+            item.sha256 = Some("incorrect hash".to_string());
+            records.push(item);
+        }
+
+        let expected = verify_records_sync(records.clone(), None, true).expect("serial verify");
+        let report = verify_records(records, None, true).await.expect("verify");
+
+        assert_eq!(
+            serde_json::to_value(report).expect("report"),
+            serde_json::to_value(expected).expect("serial report")
+        );
+    }
+
+    #[tokio::test]
     async fn deep_verify_accepts_size_mismatch_when_hash_matches() {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let path = tempdir.path().join("normalized.jpg");
         tokio::fs::write(&path, b"x").await.expect("write");
 
         let mut item = record(path, Some(4), MediaStatus::Downloaded);
-        item.sha256 = Some(compute_sha256_async(&item.local_path).await.expect("hash"));
+        item.sha256 = Some(compute_sha256_sync(&item.local_path).expect("hash"));
 
         let report = verify_records(vec![item], None, true)
             .await

@@ -7,10 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use grammers_client::client::{ClientConfiguration, LoginToken, NoRetries, PasswordToken};
+use grammers_client::client::{LoginToken, PasswordToken};
 use grammers_client::{Client, InvocationError};
-use grammers_mtsender::SenderPool;
-use grammers_session::Session;
+use grammers_mtsender::{ConnectionParams, NoRetries, SenderPool};
 use grammers_session::storages::SqliteSession;
 use grammers_session::types::PeerRef;
 use tokio::sync::Mutex;
@@ -73,7 +72,7 @@ pub trait TelegramGateway {
 
 pub struct RealTelegramGateway {
     config: AppConfig,
-    session: Arc<dyn Session>,
+    session: Arc<SqliteSession>,
     client: Client,
     pending_auth: Mutex<Option<PendingAuth>>,
     pacer: Pacer,
@@ -94,14 +93,15 @@ impl RealTelegramGateway {
                 .await
                 .map_err(|error| AppError::Session(error.to_string()))?,
         );
-        let SenderPool { runner, handle, .. } = SenderPool::new(Arc::clone(&session), api_id);
-        let client = Client::with_configuration(
-            handle,
-            ClientConfiguration {
+        let SenderPool { runner, handle, .. } = SenderPool::with_configuration(
+            Arc::clone(&session),
+            api_id,
+            ConnectionParams {
                 retry_policy: Box::new(NoRetries),
-                auto_cache_peers: true,
+                ..ConnectionParams::default()
             },
         );
+        let client = Client::new(handle);
         let runner_task = tokio::spawn(async move {
             runner.run().await;
         });

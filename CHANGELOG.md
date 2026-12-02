@@ -4,6 +4,11 @@ Plain release notes for `tgbacky`.
 
 ## Unreleased
 
+- Raise the minimum Rust version to 1.100.1 and update dependencies, including Grammers 0.12.
+- Reuse prepared SQLite statements during export and export planning.
+- Reduce verification overhead with blocking tasks and larger reads. Deep verification checks up to four batches in parallel.
+- Validate downloaded files and hash them in one blocking task.
+
 ## 0.2.1
 
 Fixes:

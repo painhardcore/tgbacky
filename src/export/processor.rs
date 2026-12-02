@@ -8,7 +8,7 @@ use tracing::{info, warn};
 use crate::config::AppConfig;
 use crate::error::{AppError, Result};
 use crate::fsutil::{
-    build_media_directory, cleanup_file_if_exists, compute_sha256_async, ensure_parent_dir,
+    build_media_directory, cleanup_file_if_exists, compute_sha256_sync, ensure_parent_dir,
     move_atomic, slugify_chat_title, temp_sidecar_path,
 };
 use crate::media::{build_filename, choose_extension, stable_suffix};
@@ -293,9 +293,12 @@ async fn download_with_retry<G: TelegramGateway>(
             .await
         {
             Ok(()) => {
-                validate_download_size(temp_path, expected_size_bytes).await?;
-                let final_size_bytes = i64_file_size(tokio::fs::metadata(temp_path).await?.len())?;
-                let sha256 = compute_sha256_async(temp_path).await?;
+                let path = temp_path.to_path_buf();
+                let (final_size_bytes, sha256) = tokio::task::spawn_blocking(move || {
+                    inspect_download(&path, expected_size_bytes)
+                })
+                .await
+                .map_err(|error| AppError::Runtime(format!("hash task failed: {error}")))??;
                 move_atomic(temp_path, final_path).await?;
                 return Ok(DownloadedFile {
                     final_path: final_path.to_path_buf(),
@@ -338,22 +341,21 @@ async fn download_with_retry<G: TelegramGateway>(
     }
 }
 
-async fn validate_download_size(path: &Path, expected_size_bytes: Option<i64>) -> Result<()> {
-    let Some(expected_size_bytes) = expected_size_bytes else {
-        return Ok(());
-    };
-    if expected_size_bytes < 0 {
-        return Ok(());
-    }
-
-    let actual_size_bytes = tokio::fs::metadata(path).await?.len();
-    if actual_size_bytes != expected_size_bytes as u64 {
+fn inspect_download(path: &Path, expected_size_bytes: Option<i64>) -> Result<(i64, String)> {
+    let actual_size_bytes = std::fs::metadata(path)?.len();
+    if let Some(expected) = expected_size_bytes
+        && expected >= 0
+        && actual_size_bytes != expected as u64
+    {
         return Err(AppError::Runtime(format!(
-            "downloaded size mismatch: expected {expected_size_bytes} bytes, got {actual_size_bytes} bytes"
+            "downloaded size mismatch: expected {expected} bytes, got {actual_size_bytes} bytes"
         )));
     }
 
-    Ok(())
+    Ok((
+        i64_file_size(actual_size_bytes)?,
+        compute_sha256_sync(path)?,
+    ))
 }
 
 fn i64_file_size(size: u64) -> Result<i64> {
@@ -383,26 +385,23 @@ fn collision_variant(base_path: &Path, telegram_media_key: &str, attempt: u8) ->
 mod tests {
     use super::*;
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn validates_matching_download_size() {
+    #[test]
+    fn validates_matching_download_size() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("ok.bin");
-        tokio::fs::write(&path, b"1234").await.expect("write");
+        std::fs::write(&path, b"1234").expect("write");
 
-        validate_download_size(&path, Some(4))
-            .await
-            .expect("matching size should pass");
+        let (size, _) = inspect_download(&path, Some(4)).expect("matching size should pass");
+        assert_eq!(size, 4);
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn rejects_truncated_download_size() {
+    #[test]
+    fn rejects_truncated_download_size() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("bad.bin");
-        tokio::fs::write(&path, b"1234").await.expect("write");
+        std::fs::write(&path, b"1234").expect("write");
 
-        let error = validate_download_size(&path, Some(8))
-            .await
-            .expect_err("size mismatch should fail");
+        let error = inspect_download(&path, Some(8)).expect_err("size mismatch should fail");
         assert!(error.to_string().contains("downloaded size mismatch"));
     }
 }
